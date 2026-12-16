@@ -1,0 +1,58 @@
+# この repository の CI。GitHub-hosted の runner だけで動かす (docs/adr/0006)。
+# public の repository では fork の PR が runs-on を自由に書けるので、自分の runner を対象にしない。
+# secret と AWS の認証情報は 1 つも使わない (synth は認証情報なしで通る)。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# PR は新しい push で古い run を止める。main への push は commit ごとに分けて、どの commit も検査する
+# (同じ group の pending の run は、次の run が並ぶと取り消されるため)
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 自分の runner を指す workflow をうっかり足したときに止める。
+      # このステップ自身に引っかからないように、パターンを [-] で書く
+      - name: Reject workflows that target your own runners
+        run: |
+          if grep -rniE 'self[-]hosted' .github/workflows; then
+            echo "::error::A workflow under .github/workflows targets non-GitHub-hosted runners. This repository's CI must run on GitHub-hosted runners only (docs/adr/0006)."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check
+        run: npm run type-check
+
+      # npm test は jest の前に npm run build (dist/ とまとめた Lambda) を流す
+      - name: Test
+        run: npm test
+
+      - name: Synth (example app, no AWS credentials)
+        run: npm run cdk -- synth --quiet
+
+      # npm pack した tarball を、esbuild も Docker も無い空の CDK app に入れて型検査と synth をし、
+      # npx spot-runner --help を確かめる (peerDependencies の下限と repo の aws-cdk-lib の 2 つ)。publish はしない
+      - name: Package (npm pack, install into an empty CDK app, synth)
+        run: npm run test:pack

@@ -1,0 +1,207 @@
+name: e2e-ec2
+
+# deploy 済みのオーケストレーターを叩く smoke test。PR のコードは deploy されないため手動実行だけにする。
+# spot-runner の examples/e2e のテンプレート。runner の対象にした private のテスト用 repository の
+# .github/workflows/ にコピーして使う (手順は examples/e2e/README.md)。public の repository には置かない
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: projectName of the stack (the label prefix, e.g. MyRunnerE2e)
+        type: string
+        required: true
+      arch:
+        description: '`uname -m` of the deployed runners (aarch64 for architecture arm64, the default)'
+        type: choice
+        options: [aarch64, x86_64]
+        default: aarch64
+      images:
+        description: 'JSON array of the AMIs to check: {"name": <ec2Images name>, "os": "ubuntu" | "al2023", "php": <version, optional>, "ami": true if the entry uses ami}'
+        type: string
+        default: '[{"name": "ubuntu", "os": "ubuntu"}]'
+      sizes:
+        description: 'JSON array of label sizes: "" (no size), "large", "xlarge", "2xlarge". Every image runs with every size'
+        type: string
+        default: '[""]'
+
+permissions:
+  contents: read
+
+jobs:
+  inputs:
+    # 入力の形を GitHub-hosted の runner で先に確かめる。ラベルが合わないジョブには runner が起動せず、queue に残ったままになる
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the inputs
+        env:
+          PROJECT: ${{ inputs.project }}
+          IMAGES: ${{ inputs.images }}
+          SIZES: ${{ inputs.sizes }}
+        run: |
+          ok=true
+          if ! jq -en --arg p "$PROJECT" '$p | test("^[A-Za-z]([A-Za-z0-9-]{0,30}[A-Za-z0-9])?\\z")' > /dev/null; then
+            echo "::error::project must be the projectName of the stack (letters, digits and hyphens, starting with a letter)"
+            ok=false
+          fi
+          # -s で読み、JSON の値が 1 つだけであることも確かめる (jq -e は最後の値だけで終了コードを決める)。
+          # 名前は lib/config.ts の ec2Images の検査と同じ (末尾のサイズと、区切りの ec2 / fargate はラベルを読み違える)
+          if ! jq -es 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[];
+              type == "object"
+              and (.name | type == "string" and test("^(?=.{1,32}\\z)[a-z0-9]+(-[a-z0-9]+)*\\z")
+                and (test("(^|-)(large|xlarge|2xlarge)\\z") | not)
+                and (split("-") | any(. == "ec2" or . == "fargate") | not))
+              and (.os == "ubuntu" or .os == "al2023")
+              and ((.ami // false) | type == "boolean")
+              and (.php == null or (.php | type == "string" and test("^[0-9]+[.][0-9]+\\z")) and .os == "ubuntu" and .ami != true))
+              and (map(.name) | unique | length) == length)' <<< "$IMAGES" > /dev/null; then
+            echo '::error::images must be a non-empty JSON array such as [{"name": "ubuntu", "os": "ubuntu"}] with unique names of ec2Images entries (php only on ubuntu, not with ami)'
+            ok=false
+          fi
+          if ! jq -es 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; IN("", "large", "xlarge", "2xlarge")) and (unique | length) == length)' <<< "$SIZES" > /dev/null; then
+            echo '::error::sizes must be a non-empty JSON array of "", "large", "xlarge" and "2xlarge" without duplicates'
+            ok=false
+          fi
+          $ok
+
+  runner:
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        # AMI ごと、ラベルの末尾のサイズごと ("" はサイズを付けないラベル = large) に 1 台ずつ
+        image: ${{ fromJSON(inputs.images) }}
+        size: ${{ fromJSON(inputs.sizes) }}
+    runs-on: [self-hosted, "${{ inputs.project }}-ec2-${{ matrix.image.name }}${{ matrix.size != '' && format('-{0}', matrix.size) || '' }}"]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner info
+        run: |
+          uname -a
+          cat /etc/os-release
+          echo "RUNNER_NAME=$RUNNER_NAME"
+      - name: OS
+        # config の os と /etc/os-release の ID (al2023 は amzn)。
+        # 自分で作った AMI (ami) の os は root volume のデバイス名を決めるだけなので確かめない
+        if: ${{ !matrix.image.ami }}
+        env:
+          OS: ${{ matrix.image.os }}
+        run: |
+          case "$OS" in
+            al2023) expected=amzn ;;
+            *) expected="$OS" ;;
+          esac
+          . /etc/os-release
+          [[ "$ID" == "$expected" ]]
+      - name: Tools
+        # AMI に入れたもの。actions/checkout が git で取れていることも確かめる。
+        # 自分で作った AMI (ami) には git とパスワード無しの sudo を求めていないので、aws だけ確かめる
+        env:
+          AMI: ${{ matrix.image.ami }}
+        run: |
+          aws --version
+          if [[ "$AMI" != true ]]; then
+            git --version
+            git -C "$GITHUB_WORKSPACE" rev-parse HEAD
+            sudo -n true
+          fi
+      - name: Libraries
+        # Node.js の一部の版 (pnpm の単体版など) が要る。自分で作った AMI (ami) には求めていない
+        if: ${{ !matrix.image.ami }}
+        run: ldconfig -p | grep -F libatomic.so.1
+      - name: Apt cache
+        # Ubuntu の AMI は起動しても apt の一覧が変わらず、最初の apt がキャッシュを作り直さない。
+        # 自分で作った AMI (ami) はこのライブラリが apt を設定していないので確かめない
+        if: ${{ matrix.image.os == 'ubuntu' && !matrix.image.ami }}
+        run: |
+          grep -E '^(URIs|Suites):' /etc/apt/sources.list.d/ubuntu.sources
+          grep -qE '^URIs: http://[a-z0-9-]+\.ec2\.(ports|archive)\.ubuntu\.com/' /etc/apt/sources.list.d/ubuntu.sources
+          before=$(stat -c %Y /var/cache/apt/pkgcache.bin)
+          time sudo apt-get install -y --no-install-recommends git > /dev/null
+          [[ "$(stat -c %Y /var/cache/apt/pkgcache.bin)" == "$before" ]]
+          # キャッシュに primary と security の一覧がそろっている
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          policy=$(apt-cache policy)
+          grep -qF " ${codename}/main " <<< "$policy"
+          grep -qF " ${codename}-security/main " <<< "$policy"
+      - name: Architecture
+        env:
+          EXPECTED: ${{ inputs.arch }}
+        run: |
+          uname -m
+          [[ "$(uname -m)" == "$EXPECTED" ]]
+      - name: Size
+        # ラベルの末尾のサイズの vCPU (サイズを付けないラベルは large)
+        env:
+          SIZE: ${{ matrix.size }}
+        run: |
+          case "$SIZE" in
+            '' | large) expected=2 ;;
+            xlarge) expected=4 ;;
+            2xlarge) expected=8 ;;
+          esac
+          nproc
+          [[ "$(nproc)" == "$expected" ]]
+      - name: Docker
+        # EC2 の runner ではジョブから docker を使える
+        run: docker run --rm public.ecr.aws/docker/library/hello-world
+      - name: Runner unit
+        # runner は cloud-init とは別の systemd の unit (github-runner.service) で動く。shutdown (Spot の中断など) で
+        # network より先に止まり、runner がジョブの失敗を GitHub に伝えられる
+        run: |
+          cat /proc/self/cgroup
+          grep -q '/github-runner\.service' /proc/self/cgroup
+          [[ "$(systemctl show github-runner.service -p KillMode --value)" == mixed ]]
+          systemctl show github-runner.service -p After --value | grep -qw network-online.target
+          [[ "$(systemctl show github-runner.service -p OOMPolicy --value)" == continue ]]
+      - name: Instance role
+        # runner は JIT config を読んだあと IMDS を止めている。ジョブから instance role は使えない。
+        # cloud-init が読んだ metadata や SSM Agent にも instance role の認証情報が残っていない
+        # (bash -e は ! を付けたコマンドの失敗では止まらないので、|| exit 1 で失敗させる)。
+        # cloud-init のファイルは sudo で読む。sudo が失敗すると ! で通ってしまうので、先に sudo -n が使えることを確かめる
+        # (パスワード無しの sudo を求めていない自分で作った AMI では、使えなければ警告にして飛ばす)
+        env:
+          AMI: ${{ matrix.image.ami }}
+        run: |
+          ! curl -fsS -m 5 -o /dev/null -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' || exit 1
+          if sudo -n true; then
+            ! sudo -n grep -rqs SecretAccessKey /run/cloud-init /var/lib/cloud || exit 1
+          elif [[ "$AMI" == true ]]; then
+            echo "::warning::sudo -n does not work on this AMI, so the cloud-init data was not checked for instance role credentials"
+          else
+            exit 1
+          fi
+          ! pgrep -fl 'amazon-ssm-agent|ssm-agent-worker|ssm-session-worker' || exit 1
+      - name: PHP
+        # PHP を入れた AMI には、PHP と composer が入っている
+        if: matrix.image.php
+        env:
+          EXPECTED: ${{ matrix.image.php }}
+        run: |
+          php -v
+          [[ "$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;')" == "$EXPECTED" ]]
+          composer --version
+          # setup-php が PHP を入れ直したかを、あとで ctime (tar で上書きすると変わり、元に戻せない) で調べる
+          # (コマンド置換は代入だけの行に置く。echo の引数の中では失敗しても bash -e で止まらない)
+          ctime=$(stat -c %Z "/usr/bin/php$EXPECTED")
+          echo "PHP_CTIME=$ctime" >> "$GITHUB_ENV"
+      - name: Setup PHP
+        if: matrix.image.php
+        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: ${{ matrix.image.php }}
+          tools: composer:v2
+          coverage: none
+          extensions: opentelemetry
+      - name: PHP after setup-php
+        # setup-php は入っている PHP を使って入れ直さず (ログに Found と出る)、入っている拡張を有効にする
+        if: matrix.image.php
+        env:
+          EXPECTED: ${{ matrix.image.php }}
+        run: |
+          ctime=$(stat -c %Z "/usr/bin/php$EXPECTED")
+          [[ -n "$PHP_CTIME" && "$ctime" == "$PHP_CTIME" ]]
+          php -r 'exit(extension_loaded("opentelemetry") ? 0 : 1);'

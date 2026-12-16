@@ -1,0 +1,143 @@
+# runner などの固定した版とハッシュ (lib/providers/runner-versions.ts) を週 1 回最新にし、差があれば PR を作る。
+# GitHub-hosted の runner で動かす (docs/adr/0006)。取得先はどれも公開されているので secret は使わない。
+#
+# 既定の GITHUB_TOKEN で作った PR や push では、CI は自動では動かない (PR の opened / synchronize では、
+# 承認待ちの run ができ、書き込みの権限を持つ人が「Approve workflows to run」を押すと動く)。
+# そこで CI と同じ検査 (型検査・テスト・synth) をこの workflow で流し、通ったときだけ PR を作る。
+#
+# GITHUB_TOKEN で PR を作るには、repository の Settings > Actions > General の
+# 「Allow GitHub Actions to create and approve pull requests」を有効にしておく必要がある。
+#
+# 依存のコード (npm ci・tsx・jest・cdk) を動かす job は読み取りの権限だけで流し、
+# 書き込みの権限を持つ job は repository のコードも依存も動かさず、書き換えたファイルを commit して PR を作るだけにする。
+name: Update runner versions
+
+on:
+  schedule:
+    # 毎週月曜 00:00 UTC
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: update-runner-versions
+  cancel-in-progress: false
+
+jobs:
+  check:
+    # 既定のブランチからだけ流す (手動で別のブランチを選んだときに、そのブランチを base にした PR を作らない)
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      versions: ${{ steps.diff.outputs.versions }}
+      changes: ${{ steps.diff.outputs.changes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # ハッシュが公開の値と違えば、ファイルを書き換えずにここで失敗する
+      - name: Update versions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run update-runner-versions -- --summary="$RUNNER_TEMP/changes.md"
+
+      # 書き換えたファイルと変更の一覧を、次の job に base64 で渡す
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet -- lib/providers/runner-versions.ts; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "changed=true"
+              echo "versions=$(base64 -w0 lib/providers/runner-versions.ts)"
+              echo "changes=$(base64 -w0 "$RUNNER_TEMP/changes.md")"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Type check
+        if: steps.diff.outputs.changed == 'true'
+        run: npx tsc --noEmit
+
+      - name: Test
+        if: steps.diff.outputs.changed == 'true'
+        run: npm test
+
+      - name: Synth (example app, no AWS credentials)
+        if: steps.diff.outputs.changed == 'true'
+        run: npm run cdk -- synth --quiet
+
+  pull-request:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: chore/update-runner-versions
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 同じブランチに force push するので、開いている PR があればそれが最新の版に置き換わる。
+      # 開いている PR のブランチの中身 (tree) が今回のものと同じなら push しない (head が変わらないので、承認して動かした CI の結果が残る)。
+      # それ以外は作り直して force push する (人がこのブランチに足した commit も、中身が違えば上書きされる。
+      # PR が無いときは、merge 済みで main の祖先になったブランチを残さないよう、常に今の main の上に作り直す)
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ needs.check.outputs.versions }}
+          CHANGES: ${{ needs.check.outputs.changes }}
+          # commit message と PR の title に使う
+          TITLE: 'chore: runner などの版とハッシュを最新にする'
+        run: |
+          printf '%s' "$VERSIONS" | base64 -d > lib/providers/runner-versions.ts
+          {
+            echo 'lib/providers/runner-versions.ts の版とハッシュを最新にする (.github/workflows/update-runner-versions.yml が作った PR)。'
+            echo
+            printf '%s' "$CHANGES" | base64 -d
+            echo
+            echo '型検査・テスト・synth はこの PR を作った workflow の中で通っている。'
+            echo 'GITHUB_TOKEN で作った PR の CI は承認待ちになる。merge の前に「Approve workflows to run」を押して CI を動かす。'
+          } > "$RUNNER_TEMP/body.md"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -C "$BRANCH"
+          git commit -m "$TITLE" -- lib/providers/runner-versions.ts
+          gh auth setup-git
+          # fork の同じ名前のブランチから来た PR は対象にしない (同じ owner の下の fork もあるので、head の repository も見る)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH&base=$BASE&state=open" \
+            --jq 'map(select(.head.repo.full_name == env.GITHUB_REPOSITORY)) | .[0].number // empty')
+          remote=''
+          if git fetch --quiet --depth=1 origin "refs/heads/$BRANCH" 2> /dev/null; then
+            remote=$(git rev-parse FETCH_HEAD)
+          fi
+          if [ -n "$pr" ] && [ -n "$remote" ] && [ "$(git rev-parse "$remote^{tree}")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            echo "The branch $BRANCH of pull request #$pr is already up to date."
+          else
+            # fetch したあとに誰かが push していたら上書きせずに失敗する (remote が空ならブランチが無いことを期待する)
+            git push --force-with-lease="refs/heads/$BRANCH:$remote" origin "HEAD:refs/heads/$BRANCH"
+          fi
+          if [ -n "$pr" ]; then
+            gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
+          elif ! gh pr create --base "$BASE" --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"; then
+            echo "::error::Could not open the pull request. If the error above says GitHub Actions is not permitted to create pull requests, enable 'Allow GitHub Actions to create and approve pull requests' in Settings > Actions > General."
+            exit 1
+          fi

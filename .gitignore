@@ -1,0 +1,17 @@
+node_modules
+
+# CDK asset staging directory
+.cdk.staging
+cdk.out
+
+# AWS アカウント ID が入るのでコミットしない
+cdk.context.json
+
+# npm run build の出力 (パッケージに入れる JavaScript・型定義・まとめた Lambda) と npm pack の tarball
+dist
+*.tgz
+
+# TypeScript の出力 (型検査の tsc は noEmit だが、手で出したときにコミットしない)
+*.js
+!jest.config.js
+*.d.ts

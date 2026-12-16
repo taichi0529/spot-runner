@@ -1,0 +1,71 @@
+{
+  "name": "spot-runner",
+  "version": "0.1.0",
+  "description": "AWS CDK construct library for ephemeral GitHub Actions runners on EC2, started by a GitHub App webhook",
+  "keywords": [
+    "aws-cdk",
+    "cdk",
+    "construct",
+    "github-actions",
+    "github-runner",
+    "runner",
+    "ec2",
+    "spot"
+  ],
+  "license": "MIT",
+  "main": "dist/lib/index.js",
+  "types": "dist/lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/lib/index.d.ts",
+      "default": "./dist/lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "spot-runner": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "runner",
+    "README.ja.md"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsx scripts/bundle.ts && tsc -p tsconfig.build.json",
+    "type-check": "tsc --noEmit",
+    "watch": "tsc -w",
+    "test": "npm run build && jest",
+    "prepack": "npm run build",
+    "test:pack": "bash scripts/pack-test.sh",
+    "cdk": "cd examples && cdk",
+    "create-github-app": "tsx scripts/cli.ts create-github-app",
+    "update-runner-versions": "tsx scripts/update-runner-versions.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.1146.0"
+  },
+  "peerDependencies": {
+    "aws-cdk-lib": "^2.224.0",
+    "constructs": "^10.0.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-ec2": "3.1146.0",
+    "@aws-sdk/client-sfn": "3.1146.0",
+    "@aws-sdk/client-ssm": "3.1146.0",
+    "@swc/core": "1.16.18",
+    "@swc/jest": "0.2.39",
+    "@types/aws-lambda": "8.10.164",
+    "@types/jest": "30.0.0",
+    "@types/node": "24.19.2",
+    "aws-cdk": "2.1145.0",
+    "aws-cdk-lib": "2.273.0",
+    "constructs": "10.8.1",
+    "esbuild": "0.28.2",
+    "jest": "30.5.2",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": ".",
+    "outDir": "dist",
+    "inlineSourceMap": false,
+    "inlineSources": false,
+    "types": [
+      "node"
+    ]
+  },
+  "include": [
+    "lib/**/*.ts"
+  ]
+}

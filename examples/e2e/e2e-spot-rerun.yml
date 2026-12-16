@@ -1,0 +1,67 @@
+name: e2e-spot-rerun
+
+# Spot の中断で失敗したジョブの自動の再実行を確かめる。1 回目の実行は ec2 の runner の上で待ち、その間に
+# AWS FIS で Spot の中断を起こす (examples/e2e/README.md の「7. Run the Spot interruption re-run test」)。自動で再実行された 2 回目はすぐ成功する。
+# spot-runner の examples/e2e のテンプレート。runner の対象にした private のテスト用 repository の
+# .github/workflows/ にコピーして使う。public の repository には置かない
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: projectName of the stack (the label prefix, e.g. MyRunnerE2e)
+        type: string
+        required: true
+      image:
+        description: name of an ec2Images entry to run the job on
+        type: string
+        default: ubuntu
+
+# checkout もしないので、GITHUB_TOKEN に権限を付けない
+permissions: {}
+
+# 2 回 dispatch すると runner が 2 台立ち、中断を送らなかったほうが失敗のまま残る
+concurrency:
+  group: e2e-spot-rerun
+
+jobs:
+  inputs:
+    # 入力の形を GitHub-hosted の runner で先に確かめる。ラベルが合わないジョブには runner が起動せず、queue に残ったままになる
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the inputs
+        env:
+          PROJECT: ${{ inputs.project }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          ok=true
+          if ! jq -en --arg p "$PROJECT" '$p | test("^[A-Za-z]([A-Za-z0-9-]{0,30}[A-Za-z0-9])?\\z")' > /dev/null; then
+            echo "::error::project must be the projectName of the stack (letters, digits and hyphens, starting with a letter)"
+            ok=false
+          fi
+          # 名前は lib/config.ts の ec2Images の検査と同じ (末尾のサイズと、区切りの ec2 / fargate はラベルを読み違える)
+          if ! jq -en --arg i "$IMAGE" '$i | test("^(?=.{1,32}\\z)[a-z0-9]+(-[a-z0-9]+)*\\z")
+              and (test("(^|-)(large|xlarge|2xlarge)\\z") | not)
+              and (split("-") | any(. == "ec2" or . == "fargate") | not)' > /dev/null; then
+            echo "::error::image must be the name of an ec2Images entry (lowercase letters, digits and single hyphens)"
+            ok=false
+          fi
+          $ok
+
+  interrupted:
+    needs: inputs
+    runs-on: [self-hosted, "${{ inputs.project }}-ec2-${{ inputs.image }}"]
+    timeout-minutes: 40
+    steps:
+      - name: Wait for the Spot interruption
+        if: github.run_attempt == 1
+        run: |
+          echo "RUNNER_NAME=$RUNNER_NAME"
+          sleep 1500
+          echo "The runner was not interrupted" >&2
+          exit 1
+      - name: Rerun
+        if: github.run_attempt != 1
+        run: |
+          echo "run_attempt=$GITHUB_RUN_ATTEMPT RUNNER_NAME=$RUNNER_NAME"
+          [[ "$GITHUB_RUN_ATTEMPT" == 2 ]]
