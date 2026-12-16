@@ -429,7 +429,7 @@ new RunnerStack(app, 'MyRunner', {
 
 - ほかのスタックの VPC をそのまま渡すか、このスタックの中で import する関数で渡す。`Vpc.fromVpcAttributes` は synth に AWS の認証情報が要らない。`Vpc.fromLookup` はスタックの `env` (account と region) と、synth のときの認証情報が要る。
 - runner は GitHub、AWS の API、パッケージの取得先に出られる必要がある。NAT のある private subnet か、public subnet を使う。外に出られない subnet では、runner が GitHub に接続できない (synth では確かめられない)。
-- public subnet では runner に public IP を付ける。AMI を作る instance は、subnet が public IPv4 アドレスを自動で割り当てる設定のときだけ public IP が付くので、その設定を on にする (または NAT のある private subnet を使う)。スタックはこれを `spot-runner:imageBuildPublicIp` で警告する。
+- public subnet では runner に public IP を付ける。AMI を作る instance は、subnet が public IPv4 アドレスを自動で割り当てる設定のときだけ public IP が付くので、その設定を on にする (または NAT のある private subnet を使う)。スタックはこれを `spot-runner:imageBuildPublicIp` で警告し、deploy では AMI を作る前にその設定を確かめる。off なら、deploy は数分で理由を書いたエラーになる。確かめ直すのは、別の subnet に替えたときと AMI を作り直すとき。同じ参照のまま中身だけが変わったとき (`CfnParameter` の値や、export が指す subnet) は確かめ直さないので、週 1 回の作り直しが失敗することがある。
 - isolated subnet は、明示して選んだときだけ使い、`spot-runner:isolatedSubnets` の警告を出す (NAT instance などの外への経路が要る)。
 - 確かめた警告を消すには、スタックを作ったあとに acknowledge する。
   ```ts

@@ -46,6 +46,7 @@ export interface RunnerStackProps extends StackProps {
    * public subnet に置くと runner に public IP を付け、private subnet では付けない。public と private を混ぜては選べない。
    * vpc が public subnet として持っていない subnet (isolated、`Subnet.fromSubnetId` で渡したものなど) は private として扱う。
    * ec2 の AMI を作る instance には public IP を付けるかを指定できない (subnet の設定に従う) ので、public subnet は起動時に public IP を自動で付ける設定にしておく。
+   * deploy では AMI を作る前にこの設定を確かめ、off なら失敗する。
    * runner は GitHub と AWS の API、パッケージの取得先に出ていく必要がある。出られない subnet では runner が GitHub に接続できない (synth では確かめられない)
    */
   readonly vpcSubnets?: ec2.SubnetSelection;

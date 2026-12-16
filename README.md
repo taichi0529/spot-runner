@@ -429,7 +429,7 @@ new RunnerStack(app, 'MyRunner', {
 
 - Pass a VPC from another stack, or a function that imports it inside this stack. `Vpc.fromVpcAttributes` needs no AWS credentials at synth time. `Vpc.fromLookup` needs `env` (account and region) on the stack and credentials at synth time.
 - The runners must reach GitHub, the AWS APIs and the package sources. Use private subnets with a NAT, or public subnets. In subnets with no way out, the runners cannot connect to GitHub (not checked at synth time).
-- In public subnets, the runners get a public IP. The AMI build instance gets one only if the subnet auto-assigns public IPv4 addresses, so turn that on (or use private subnets with a NAT). The stack warns about this with `spot-runner:imageBuildPublicIp`.
+- In public subnets, the runners get a public IP. The AMI build instance gets one only if the subnet auto-assigns public IPv4 addresses, so turn that on (or use private subnets with a NAT). The stack warns about this with `spot-runner:imageBuildPublicIp`, and the deployment checks the setting before building each AMI: if it is off, the deployment fails within minutes with an error that says so. The check runs again when you move to another subnet or when an AMI is rebuilt. It does not run again when only the value behind the same reference changes (a `CfnParameter`, or the subnet behind an export), so the weekly rebuild can still fail in that case.
 - Isolated subnets are used only when you select them explicitly, with the warning `spot-runner:isolatedSubnets` (they need a route out, such as a NAT instance).
 - To silence a warning you have checked, acknowledge it after creating the stack:
   ```ts

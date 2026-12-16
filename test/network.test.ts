@@ -182,16 +182,21 @@ describe('RunnerNetwork', () => {
   describe('AMI を作る instance の subnet の public IP の設定を、deploy で AMI を作る前に確かめる', () => {
     const checks = (template: Template) => template.findResources('Custom::ImageBuildSubnetCheck');
 
-    test('既存の VPC の public subnet では、最初の subnet を確かめ、全部の AMI がそのあとに作られる', () => {
-      const template = synth({ vpc: existingVpc({ public: true }) });
+    test('既存の VPC の public subnet では、AMI ごとに最初の subnet を確かめ、その AMI は確認のあとに作られる', () => {
+      const template = synth({ vpc: existingVpc({ public: true }), config: { ...config, ec2Images: ['ubuntu', 'al2023'] } });
       const found = checks(template);
-      expect(Object.values(found)).toEqual([expect.objectContaining({ Properties: expect.objectContaining({ SubnetId: PUBLIC_SUBNETS[0] }) })]);
-      const [checkId] = Object.keys(found);
-      const images = Object.values(template.findResources('AWS::ImageBuilder::Image'));
-      expect(images.length).toBeGreaterThan(0);
-      for (const image of images) {
-        expect(image.DependsOn).toEqual(expect.arrayContaining([checkId]));
+      expect(Object.keys(found)).toHaveLength(2);
+      for (const check of Object.values(found)) {
+        expect(check.Properties).toEqual(expect.objectContaining({ SubnetId: PUBLIC_SUBNETS[0] }));
       }
+      const images = Object.values(template.findResources('AWS::ImageBuilder::Image'));
+      expect(images).toHaveLength(2);
+      // AMI ごとに別の確認に依存する
+      const dependencies = images.map((image) => (image.DependsOn as string[]).filter((id) => id in found));
+      expect(dependencies.map((ids) => ids.length)).toEqual([1, 1]);
+      expect(new Set(dependencies.flat()).size).toBe(2);
+      // Lambda と provider は 1 つを分け合う
+      expect(Object.keys(template.findResources('AWS::Lambda::Function')).filter((id) => id.includes('SubnetCheckFunction'))).toHaveLength(1);
       template.hasResourceProperties('AWS::IAM::Policy', {
         PolicyDocument: { Statement: Match.arrayWith([Match.objectLike({ Action: 'ec2:DescribeSubnets', Resource: '*' })]) },
       });
@@ -202,12 +207,40 @@ describe('RunnerNetwork', () => {
       expect(Object.keys(checks(synth({})))).toHaveLength(0);
     });
 
-    test('subnet か AMI の中身が変わると論理 ID が変わり、Create で確かめ直す (Lambda は Create だけを確かめる)', () => {
-      const idOf = (props: Partial<RunnerStackProps>) => Object.keys(checks(synth({ vpc: existingVpc({ public: true }), ...props })));
-      const base = idOf({});
-      expect(idOf({})).toEqual(base);
-      expect(idOf({ vpcSubnets: { subnets: importSubnets([PUBLIC_SUBNETS[1]]) } })).not.toEqual(base);
-      expect(idOf({ config: { ...config, ec2Images: [{ name: 'ubuntu', os: 'ubuntu' }, { name: 'al2023', os: 'al2023' }] } })).not.toEqual(base);
+    describe('Lambda は Create だけを確かめるので、確かめ直す deploy では論理 ID を変える', () => {
+      const idsOf = (props: Partial<RunnerStackProps>, images: RunnerConfig['ec2Images'] = ['ubuntu', 'al2023']) =>
+        Object.keys(checks(synth({ vpc: existingVpc({ public: true }), ...props, config: { ...config, ec2Images: images } }))).sort();
+
+      test('同じ config なら変わらず、subnet を替えると全部の AMI の確認が変わる', () => {
+        const base = idsOf({});
+        expect(idsOf({})).toEqual(base);
+        const moved = idsOf({ vpcSubnets: { subnets: importSubnets([PUBLIC_SUBNETS[1]]) } });
+        expect(moved.filter((id) => base.includes(id))).toEqual([]);
+      });
+
+      test('AMI を足しても外しても、ほかの AMI の確認は作り直さない (AMI を作らない deploy で確かめ直さない)', () => {
+        const both = idsOf({});
+        const ubuntu = idsOf({}, ['ubuntu']);
+        expect(ubuntu).toHaveLength(1);
+        expect(both).toEqual(expect.arrayContaining(ubuntu));
+      });
+
+      test('AMI の中身が変わると、その AMI の確認だけが変わる', () => {
+        const base = idsOf({});
+        const changed = idsOf({}, [{ name: 'ubuntu', os: 'ubuntu', php: '8.5' }, 'al2023']);
+        expect(changed.filter((id) => base.includes(id))).toHaveLength(1);
+      });
+
+      test('ほかのスタックの VPC (subnet の ID が token) でも、別の subnet に替えれば変わる', () => {
+        const ids = (subnet: number) => {
+          const app = new App();
+          const shared = new ec2.Vpc(new Stack(app, 'Shared'), 'Vpc', { natGateways: 0, subnetConfiguration: [{ name: 'Public', subnetType: ec2.SubnetType.PUBLIC }] });
+          const stack = new RunnerStack(app, 'Test', { config, vpc: shared, vpcSubnets: { subnets: [shared.publicSubnets[subnet]] } });
+          return Object.keys(Template.fromStack(stack).findResources('Custom::ImageBuildSubnetCheck'));
+        };
+        expect(ids(0)).toEqual(ids(0));
+        expect(ids(1)).not.toEqual(ids(0));
+      });
     });
   });
 
