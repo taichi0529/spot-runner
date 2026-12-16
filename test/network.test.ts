@@ -179,6 +179,38 @@ describe('RunnerNetwork', () => {
     expect(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('MapPublicIpOnLaunch'))).toHaveLength(1);
   });
 
+  describe('AMI を作る instance の subnet の public IP の設定を、deploy で AMI を作る前に確かめる', () => {
+    const checks = (template: Template) => template.findResources('Custom::ImageBuildSubnetCheck');
+
+    test('既存の VPC の public subnet では、最初の subnet を確かめ、全部の AMI がそのあとに作られる', () => {
+      const template = synth({ vpc: existingVpc({ public: true }) });
+      const found = checks(template);
+      expect(Object.values(found)).toEqual([expect.objectContaining({ Properties: expect.objectContaining({ SubnetId: PUBLIC_SUBNETS[0] }) })]);
+      const [checkId] = Object.keys(found);
+      const images = Object.values(template.findResources('AWS::ImageBuilder::Image'));
+      expect(images.length).toBeGreaterThan(0);
+      for (const image of images) {
+        expect(image.DependsOn).toEqual(expect.arrayContaining([checkId]));
+      }
+      template.hasResourceProperties('AWS::IAM::Policy', {
+        PolicyDocument: { Statement: Match.arrayWith([Match.objectLike({ Action: 'ec2:DescribeSubnets', Resource: '*' })]) },
+      });
+    });
+
+    test('private subnet と、VPC を作るとき (今のテンプレート) には足さない', () => {
+      expect(Object.keys(checks(synth({ vpc: existingVpc({ public: true, private: true }) })))).toHaveLength(0);
+      expect(Object.keys(checks(synth({})))).toHaveLength(0);
+    });
+
+    test('subnet か AMI の中身が変わると論理 ID が変わり、Create で確かめ直す (Lambda は Create だけを確かめる)', () => {
+      const idOf = (props: Partial<RunnerStackProps>) => Object.keys(checks(synth({ vpc: existingVpc({ public: true }), ...props })));
+      const base = idOf({});
+      expect(idOf({})).toEqual(base);
+      expect(idOf({ vpcSubnets: { subnets: importSubnets([PUBLIC_SUBNETS[1]]) } })).not.toEqual(base);
+      expect(idOf({ config: { ...config, ec2Images: [{ name: 'ubuntu', os: 'ubuntu' }, { name: 'al2023', os: 'al2023' }] } })).not.toEqual(base);
+    });
+  });
+
   test('security group は渡した VPC に作り、外からの通信は全部断り、外への通信は全部通す', () => {
     synth({ vpc: existingVpc({ public: true }) }).hasResourceProperties('AWS::EC2::SecurityGroup', {
       VpcId: VPC_ID,

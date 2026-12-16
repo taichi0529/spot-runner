@@ -1,4 +1,4 @@
-import { Annotations, Aws, Duration, RemovalPolicy, Token } from 'aws-cdk-lib';
+import { Annotations, Aws, CustomResource, Duration, RemovalPolicy, Token } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -6,6 +6,7 @@ import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as imagebuilder from 'aws-cdk-lib/aws-imagebuilder';
 import * as logs from 'aws-cdk-lib/aws-logs';
+import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -106,12 +107,14 @@ export class Ec2RunnerImages extends Construct {
     });
     // Image Builder の instance には public IP を付けるかを指定できず、subnet の設定 (MapPublicIpOnLaunch) に従う。
     // 既存の VPC の public subnet でその設定が off だと、AMI を作る instance が外に出られず、AMI ができずに deploy が失敗する (synth では確かめられない)。
-    // 同じ app で作った subnet でも override や Aspect で後から変えられるので、設定は見ずに警告する (分かっている人は acknowledge で消す)
-    if (props.network.associatePublicIpAddress === true) {
+    // 同じ app で作った subnet でも override や Aspect で後から変えられるので、設定は見ずに警告する (分かっている人は acknowledge で消す)。
+    // deploy のときは AMI を作る前にカスタムリソースで設定を確かめ、off なら英語のエラーで止める (下の addImageBuildSubnetCheck)
+    const checkBuildSubnet = props.network.associatePublicIpAddress === true;
+    if (checkBuildSubnet) {
       Annotations.of(this).addWarningV2(
         'spot-runner:imageBuildPublicIp',
         'The EC2 image build instance is placed in a public subnet of the given vpc and gets a public IP only if the subnet auto-assigns one ' +
-          '(MapPublicIpOnLaunch). Without it, the image build cannot reach the internet and the deployment fails. ' +
+          '(MapPublicIpOnLaunch). Without it, the image build cannot reach the internet, so the deployment checks the subnet and fails before building the AMI. ' +
           'Place the runners in private subnets with a NAT (vpcSubnets), or enable auto-assign public IPv4 addresses on the subnet',
       );
     }
@@ -143,6 +146,7 @@ export class Ec2RunnerImages extends Construct {
     const ubuntu = ubuntuCommands();
 
     const images: Record<string, imagebuilder.CfnImage> = {};
+    const builds: unknown[] = [];
     for (const spec of props.images) {
       const image = spec.name;
       const name = `${projectName}-runner-${image}`;
@@ -224,6 +228,7 @@ export class Ec2RunnerImages extends Construct {
           }),
       );
       // recipe が変わると (中身が変わった deploy で) 作り直す。CloudFormation は AMI ができるまで待つ
+      builds.push({ version, build });
       const cfnImage = new imagebuilder.CfnImage(this, `${imageId(image)}Image`, build);
       const pipeline = new imagebuilder.CfnImagePipeline(this, `${imageId(image)}Pipeline`, {
         name,
@@ -238,6 +243,9 @@ export class Ec2RunnerImages extends Construct {
       images[image] = cfnImage;
     }
     this.images = images;
+    if (checkBuildSubnet) {
+      addImageBuildSubnetCheck(this, buildSubnet.subnetId, builds, Object.values(images));
+    }
     const imageNames = props.images.map((spec) => spec.name);
 
     const parameterNames = Object.fromEntries(imageNames.map((image) => [image, imageParameterName(projectName, image)]));
@@ -304,6 +312,38 @@ export class Ec2RunnerImages extends Construct {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
+  }
+}
+
+/**
+ * AMI を作る instance の subnet が public IP を付けるか (MapPublicIpOnLaunch) を、deploy で AMI を作る前に確かめる (lambda/subnet-check.ts)。
+ * Lambda が確かめるのは Create のときだけなので、subnet の ID と AMI の作り方 (版と CfnImage の props) から論理 ID を決め、
+ * どちらかが変わった deploy で作り直して確かめ直す。AMI の作り方が変わると CfnImage が置き換わって AMI を作り直す。
+ * subnet が変わったときは deploy では AMI を作らないが、週 1 回の pipeline がその subnet で作るので、deploy のうちに確かめる。
+ * deploy まで決まらない値 (token) は入れないので、token の subnet を別の subnet に変えても確かめ直さない (AMI を作り直す deploy では確かめる)。
+ * 古いものはその deploy の後片付けで消える (Delete では何もしない)
+ */
+function addImageBuildSubnetCheck(scope: Construct, subnetId: string, builds: readonly unknown[], images: readonly imagebuilder.CfnImage[]): void {
+  const literal = (_key: string, value: unknown) => (typeof value === 'string' && Token.isUnresolved(value) ? null : value);
+  const key = createHash('sha256')
+    .update(JSON.stringify({ subnetId, builds }, literal))
+    .digest('hex')
+    .slice(0, 8)
+    .toUpperCase();
+  const onEvent = createNodeFunction(scope, 'SubnetCheckFunction', { entry: 'subnet-check', timeout: Duration.minutes(1) });
+  onEvent.addToRolePolicy(new iam.PolicyStatement({ actions: ['ec2:DescribeSubnets'], resources: ['*'] }));
+  const provider = new cr.Provider(scope, 'SubnetCheckProvider', {
+    onEventHandler: onEvent,
+    // 既定では provider の Lambda のログが無期限で残る
+    logGroup: new logs.LogGroup(scope, 'SubnetCheckProviderLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY }),
+  });
+  const check = new CustomResource(scope, `SubnetCheck${key}`, {
+    serviceToken: provider.serviceToken,
+    resourceType: 'Custom::ImageBuildSubnetCheck',
+    properties: { SubnetId: subnetId },
+  });
+  for (const image of images) {
+    image.node.addDependency(check);
   }
 }
 
