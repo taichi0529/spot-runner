@@ -318,7 +318,8 @@ export class Ec2RunnerImages extends Construct {
  * AMI の作り方が変わると CfnImage が置き換わって AMI を作り直す。subnet が変わったときは deploy では AMI を作らないが、
  * 週 1 回の pipeline がその subnet で作るので、deploy のうちに確かめる。外した AMI の確認は消えるだけで、残る AMI の確認は作り直さない。
  * token は参照の形 (Ref や Fn::GetAtt に参照先のスタックを付けたもの) で比べるので、ほかのスタックの別の subnet に替えれば確かめ直す。
- * 参照の形が同じまま値だけ変わるもの (CfnParameter の値や、export の中身) を替えたときは、AMI を作り直す deploy まで確かめない。
+ * 参照の形が同じまま値だけ変わるもの (CfnParameter の値や、export の中身、construct の path を変えずに stackName だけ替えたスタックの subnet) を
+ * 替えたときは、AMI を作り直す deploy まで確かめない。
  * construct の時点で解決できない token (値が決まるまで例外を投げる Lazy など) は、比べずに null として扱う
  * 古いものはその deploy の後片付けで消える (Delete では何もしない)
  */
