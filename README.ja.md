@@ -5,7 +5,7 @@ AWS の上で、使い捨ての GitHub Actions の self-hosted runner を動か�
 [English](README.md)
 
 > [!NOTE]
-> パッケージはまだ npm に出していないので、いまは `npm install spot-runner` では入らない。出すまでは、この repository の clone で作った tarball から入れる ([npm に出す前に入れる](#npm-に出す前に入れる))。それまでは、npm にこの名前のパッケージがあっても別物なので入れない。API と設定はまだ変わることがある。
+> 版は 0.x で、API と設定は minor の版の間でまだ変わることがある。
 
 ## 仕組み
 
@@ -43,22 +43,6 @@ CDK の app (TypeScript) を作り、パッケージを入れる。
 mkdir my-runner && cd my-runner
 npx cdk init app --language typescript
 npm install spot-runner
-```
-
-#### npm に出す前に入れる
-
-この repository の clone で tarball を作る (`npm pack` で `spot-runner-<版>.tgz` ができる)。
-
-```bash
-npm ci
-npm run build
-npm pack
-```
-
-それを自分の app に入れる。
-
-```bash
-npm install <path-to-clone>/spot-runner-<版>.tgz
 ```
 
 ### 2. app を書く

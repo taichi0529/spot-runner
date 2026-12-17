@@ -1,7 +1,7 @@
-# リリースの手順 (案)
+# リリースの手順
 
-npm への publish はまだしていない。この文書は、版の付け方と、tag から publish する workflow の案をまとめたもの。
-workflow はまだ有効にしていない (`.github/workflows/` には置いていない)。有効にするかどうかと、`package.json` の `repository` をどうするかは、持ち主が決める。
+npm には手で publish する ([手で publish する](#手で-publish-する))。この文書は、パッケージの中身、版の付け方、手での出し方と、tag から publish する workflow の案をまとめたもの。
+workflow はまだ有効にしていない (`.github/workflows/` には置いていない)。有効にするかどうかは、持ち主が決める。
 
 ## パッケージの中身
 
@@ -46,7 +46,24 @@ workflow はまだ有効にしていない (`.github/workflows/` には置いて
    git push origin v0.1.0
    ```
 
-4. workflow (有効にした場合) が検査をして publish する
+4. 手で publish する (下)。workflow を有効にした場合は、workflow が検査をして publish する
+
+## 手で publish する
+
+npm の 2FA を有効にしたアカウントで、tag を付けた commit を **新しく clone して** publish する。`files` はディレクトリごとの許可なので、手元の作業ツリーだと git が無視しているファイルが `runner/` などにあれば入ってしまう。
+
+```sh
+git clone --branch v0.1.0 --depth 1 https://github.com/<owner>/<repo>.git spot-runner-release
+cd spot-runner-release
+npm ci
+npm run test:pack
+npm publish --access public
+```
+
+- `<owner>` と `<repo>` は GitHub の repository の持ち主と名前。`v0.1.0` は出す版の tag。
+- `npm run test:pack` が `npm run build` を流すので、`dist/` はそこでできる。npm の `ignore-scripts` が有効だと `npm publish` は `prepack` を流さないので、`test:pack` を飛ばさない。
+- pre-release (`0.2.0-rc.0` など) は `npm publish --access public --tag next` で出す。
+- 出したあと、`npm view spot-runner version` と、空の CDK app での `npm install spot-runner` で確かめる。clone したディレクトリは消してよい。
 
 ## tag から publish する workflow (案)
 
@@ -150,7 +167,7 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # 承認者を必須にした environment (下の「有効にする手順」の 5)。承認されるまで publish しない
+    # 承認者を必須にした environment (下の「有効にする手順」の 4)。承認されるまで publish しない
     environment: npm
     permissions:
       # trusted publishing の ID トークンを発行する
@@ -178,27 +195,18 @@ jobs:
 
 ### 有効にする手順
 
-1. **最初の publish の前に README を直す。** `README.md` と `README.ja.md` の冒頭の NOTE (まだ npm に無い・この名前のものを入れない) と、tarball から入れる節 (Installing before the package is on npm / npm に出す前に入れる) を消すか書き換え、main に入れておく。README は tarball に入り、npm のパッケージのページに出る (下の 4 の手で行う publish も含む)
-2. **`package.json` に `repository` を足す。** trusted publishing で付く provenance は、`repository.url` が publish した GitHub の repository と一致しないと npm に拒否される。足すときの形は次のとおり (`<owner>` と `<repo>` は GitHub の repository の持ち主と名前)
-
-   ```json
-   "repository": {
-     "type": "git",
-     "url": "git+https://github.com/<owner>/<repo>.git"
-   },
-   ```
-
-3. **repository を public にする。** provenance は public の repository からしか付かない
-4. **npm 側で trusted publisher を設定する。** npmjs.com のパッケージの Settings > Trusted Publisher で GitHub Actions を選び、次を入れる
+1. **`package.json` の `repository.url` を確かめる。** trusted publishing で付く provenance は、`repository.url` が publish した GitHub の repository と一致しないと npm に拒否される。repository を移したり名前を変えたりしたら、ここも直す
+2. **repository が public であることを確かめる。** provenance は public の repository からしか付かない
+3. **npm 側で trusted publisher を設定する。** npmjs.com のパッケージの Settings > Trusted Publisher で GitHub Actions を選び、次を入れる
    - Organization or user: repository の持ち主
    - Repository: repository の名前
    - Workflow filename: `release.yml`
    - Environment: `npm` (上の workflow の `environment` と同じ名前。environment を使わないなら空にし、workflow からも `environment` を消す)
 
-   trusted publisher はパッケージごとの設定なので、npm にまだパッケージが無いときは先に 1 回、手で publish する (2FA を有効にしたアカウントで、**新しく clone した** main から `npm ci && npm run test:pack && npm publish --access public`。`files` はディレクトリごとの許可なので、手元の作業ツリーだと git が無視しているファイルが `runner/` などにあれば入ってしまう)。設定のあとは、パッケージの Settings > Publishing access で token での publish を禁止しておくとよい
-5. **GitHub 側を設定する。**
+   trusted publisher はパッケージごとの設定なので、npm にパッケージが出てから設定する (最初の版は [手で publish する](#手で-publish-する))。設定のあとは、パッケージの Settings > Publishing access で token での publish を禁止しておくとよい
+4. **GitHub 側を設定する。**
    - Settings > Environments で `npm` を作り、Required reviewers に publish を承認する人を入れる (必須)。Deployment branches and tags は `v*` の tag だけに絞る
    - Settings > Rules で `v*` の tag の ruleset を作り、作成・更新・削除をできる人を絞る (だれでも tag を push できると、だれでも publish を始められる。更新と削除を絞らないと、tag を別の commit に付け替えられる)
    - workflow の中の「tag が main にあるか」の検査は打ち間違いを止めるためのもので、権限の境界にはならない。守りはこの 2 つの設定が担う
-6. **上の YAML を `.github/workflows/release.yml` として置く。** action は commit の SHA で固定したまま、版を上げるときは今の CI (`.github/workflows/ci.yml`) と同じ SHA にそろえる
-7. workflow で出す最初の版 (4 で手で publish したなら、その次の版) を「版の付け方」の手順で tag して push し、npm に出たことと、パッケージのページに provenance が付いていることを確かめる
+5. **上の YAML を `.github/workflows/release.yml` として置く。** action は commit の SHA で固定したまま、版を上げるときは今の CI (`.github/workflows/ci.yml`) と同じ SHA にそろえる
+6. workflow で出す最初の版 (手で publish した版の次の版) を「版の付け方」の手順で tag して push し、npm に出たことと、パッケージのページに provenance が付いていることを確かめる
