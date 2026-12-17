@@ -159,8 +159,7 @@ export interface RunnerConfig {
   readonly sizes?: readonly RunnerSize[];
   /**
    * runner を置く 2 つの AZ (例 `['us-west-2a', 'us-west-2d']`)。Spot の値段が AZ で違うときに安い AZ を選ぶ。
-   * 書くときはスタックの `env.region` も書く。既定はリージョンの先頭の 2 つ。
-   * 既存の VPC (RunnerStackProps.vpc) を渡すときは書けない (runner の AZ は vpcSubnets の subnet で決まる)
+   * 書くときはスタックの `env.region` も書く。既定はリージョンの先頭の 2 つ
    */
   readonly availabilityZones?: readonly string[];
   /**
@@ -476,14 +475,12 @@ function validateEc2InstanceFamilies(config: RunnerConfig): string[] {
   return errors;
 }
 
-/** config を置くスタックの値と、config の外で渡した props の有無。config の検証に使う */
+/** config を置くスタックの値。config の検証に使う */
 export interface StackContext {
   /** スタックの名前。projectName を省略したときの projectName になる */
   readonly stackName: string;
   /** スタックの env.region。deploy まで決まらない (env の無い) スタックでは undefined */
   readonly region?: string;
-  /** 既存の VPC (RunnerStackProps.vpc) を渡したか。渡したときは availabilityZones を書けない */
-  readonly vpc?: boolean;
 }
 
 export function validateConfig(config: RunnerConfig, stack: StackContext): RunnerConfig {
@@ -543,10 +540,7 @@ export function validateConfig(config: RunnerConfig, stack: StackContext): Runne
     }
   }
 
-  if (config.availabilityZones !== undefined && stack.vpc) {
-    // runner を置く AZ は渡した VPC の subnet で決まる。黙って無視すると、書いた AZ に置かれていると思い込ませる
-    errors.push('availabilityZones cannot be set together with vpc (the runners are placed in the subnets of that VPC; choose them with vpcSubnets)');
-  } else if (config.availabilityZones !== undefined) {
+  if (config.availabilityZones !== undefined) {
     const region = stack.region;
     const azs: unknown = config.availabilityZones;
     if (!Array.isArray(azs) || azs.length !== AZ_COUNT || !azs.every((az) => typeof az === 'string')) {

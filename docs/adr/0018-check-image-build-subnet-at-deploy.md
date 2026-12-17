@@ -1,7 +1,7 @@
 # 0018. 既存 VPC の public subnet では、AMI を作る前に subnet の public IP の設定を deploy で確かめる
 
 - 日付: 2026-12-17
-- 状態: 承認
+- 状態: 置き換え ([0019](0019-dedicated-vpc-only.md)。既存の VPC の対応を外した)
 
 ## Context
 
