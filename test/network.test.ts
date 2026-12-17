@@ -11,15 +11,13 @@ function synth(): Template {
   return Template.fromStack(new RunnerStack(new App(), 'Test', { config }));
 }
 
-/** オーケストレーターの state machine の、起動の state (ARN などの参照は REF に置き換える) */
-function launchStates(template: Template) {
+/** オーケストレーターの state machine の定義が参照する subnet (重ならないもの) */
+function subnetRefs(template: Template): Set<string> {
   const [machine] = Object.entries(template.findResources('AWS::StepFunctions::StateMachine'))
     .filter(([id]) => id.startsWith('Orchestrator'))
     .map(([, resource]) => resource);
   const parts: unknown[] = machine.Properties.DefinitionString['Fn::Join'][1];
-  const subnetRefs = parts.filter((p) => typeof p !== 'string' && JSON.stringify(p).includes('Subnet')).map((p) => JSON.stringify(p));
-  const definition = JSON.parse(parts.map((p) => (typeof p === 'string' ? p : 'REF')).join(''));
-  return { states: definition.States.Attempt.Branches[0].States.Launch.Branches[0].States, subnetRefs: new Set(subnetRefs) };
+  return new Set(parts.filter((p) => typeof p !== 'string' && JSON.stringify(p).includes('Subnet')).map((p) => JSON.stringify(p)));
 }
 
 describe('RunnerNetwork', () => {
@@ -34,7 +32,7 @@ describe('RunnerNetwork', () => {
 
   test('runner は 2 つの subnet に置き、launch template には public IP の付け方を書かない (subnet の設定に任せる)', () => {
     const template = synth();
-    expect(launchStates(template).subnetRefs.size).toBe(2);
+    expect(subnetRefs(template).size).toBe(2);
     const [launchTemplate] = Object.values(template.findResources('AWS::EC2::LaunchTemplate'));
     expect(launchTemplate.Properties.LaunchTemplateData.NetworkInterfaces).toBeUndefined();
     expect(launchTemplate.Properties.LaunchTemplateData.SecurityGroupIds).toHaveLength(1);

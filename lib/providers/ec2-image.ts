@@ -1,6 +1,5 @@
-import { Annotations, Aws, Duration, RemovalPolicy, Token } from 'aws-cdk-lib';
+import { Aws, Duration, RemovalPolicy, Token } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -98,7 +97,7 @@ export class Ec2RunnerImages extends Construct {
       instanceProfileName: instanceProfile.instanceProfileName,
       instanceTypes: [...props.instanceTypes],
       // runner と同じ subnet から出ていく (外からの通信は security group で断る)。
-      // Image Builder の instance には public IP を付けるかを指定できず、subnet の設定に従う (作った VPC の public subnet は public IP を付ける)
+      // Image Builder の instance には public IP を付けるかを指定できず、subnet の設定に従う (RunnerNetwork の public subnet は public IP を付ける)
       subnetId: buildSubnet.subnetId,
       securityGroupIds: [props.network.securityGroup.securityGroupId],
       terminateInstanceOnFailure: true,
