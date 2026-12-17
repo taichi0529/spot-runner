@@ -13,6 +13,14 @@
     "spot"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taichi0529/spot-runner.git"
+  },
+  "homepage": "https://github.com/taichi0529/spot-runner#readme",
+  "bugs": {
+    "url": "https://github.com/taichi0529/spot-runner/issues"
+  },
   "main": "dist/lib/index.js",
   "types": "dist/lib/index.d.ts",
   "exports": {

@@ -5,7 +5,7 @@ Ephemeral GitHub Actions self-hosted runners on AWS (EC2, Spot first), as an AWS
 [日本語](README.ja.md)
 
 > [!NOTE]
-> The package is not published to npm yet, so `npm install spot-runner` does not work today. Until it is, install it from a tarball built in a clone of this repository (see [Installing before the package is on npm](#installing-before-the-package-is-on-npm)). Until then, a package under that name on npm is not this one: do not install it. The API and the configuration may still change.
+> The package is at 0.x: the API and the configuration may still change between minor versions.
 
 ## How it works
 
@@ -43,22 +43,6 @@ Create a CDK app (TypeScript) and add the package:
 mkdir my-runner && cd my-runner
 npx cdk init app --language typescript
 npm install spot-runner
-```
-
-#### Installing before the package is on npm
-
-In a clone of this repository, build a tarball (`npm pack` writes `spot-runner-<version>.tgz`):
-
-```bash
-npm ci
-npm run build
-npm pack
-```
-
-Then install it in your app:
-
-```bash
-npm install <path-to-clone>/spot-runner-<version>.tgz
 ```
 
 ### 2. Write the app
