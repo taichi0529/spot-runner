@@ -1,7 +1,7 @@
 # 0010. 既存の VPC は config ではなく RunnerStackProps で渡す
 
 - 日付: 2026-12-14
-- 状態: 承認
+- 状態: 承認 (public subnet での AMI の build は [0018](0018-check-image-build-subnet-at-deploy.md) で deploy 時に確かめるようにした)
 
 ## Context
 
