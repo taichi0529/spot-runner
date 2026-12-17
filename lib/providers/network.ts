@@ -209,7 +209,7 @@ function azKey(stack: Stack, az: string): string {
 }
 
 /** 参照 (Ref / Fn::GetAtt。擬似パラメータは除く) を、参照先の construct のスタックの path と組にして解決する */
-class ReferenceOwnerResolver extends DefaultTokenResolver {
+export class ReferenceOwnerResolver extends DefaultTokenResolver {
   constructor() {
     // 文字列の中の token は Fn::Join でつなぐ (どこが参照かを残す)。文字列どうしは 1 つにまとめ、分け方が違っても同じ形にする
     super({ join: joinFragments });

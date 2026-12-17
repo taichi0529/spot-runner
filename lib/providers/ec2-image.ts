@@ -1,4 +1,4 @@
-import { Annotations, Aws, CustomResource, Duration, RemovalPolicy, Stack, Token } from 'aws-cdk-lib';
+import { Annotations, Aws, CustomResource, Duration, RemovalPolicy, Token, Tokenization } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as events from 'aws-cdk-lib/aws-events';
@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { imageId, type Architecture, type Ec2ImageConfig, type Ec2Os } from '../config';
 import { createNodeFunction } from '../lambda-function';
-import type { RunnerNetwork } from './network';
+import { ReferenceOwnerResolver, type RunnerNetwork } from './network';
 import { AWS_CLI_SHA256, AWS_CLI_VERSION, COMPOSER_SHA256, COMPOSER_VERSION, PHP_BUILDER_COMMIT, PHP_BUILDER_SHA256, RUNNER_DIR, RUNNER_TARBALL_SHA256, RUNNER_VERSION } from './runner-versions';
 
 export interface Ec2RunnerImagesProps {
@@ -317,8 +317,9 @@ export class Ec2RunnerImages extends Construct {
  * AMI ごとに、subnet と AMI の作り方 (版と CfnImage の props) から論理 ID を決め、どちらかが変わった deploy で作り直して確かめ直す。
  * AMI の作り方が変わると CfnImage が置き換わって AMI を作り直す。subnet が変わったときは deploy では AMI を作らないが、
  * 週 1 回の pipeline がその subnet で作るので、deploy のうちに確かめる。外した AMI の確認は消えるだけで、残る AMI の確認は作り直さない。
- * token はテンプレートに書く形 (Ref や Fn::ImportValue) で比べるので、ほかのスタックの別の subnet に替えれば確かめ直す。
- * テンプレートの形が同じまま値だけ変わるもの (CfnParameter の値や、export の中身) を替えたときは、AMI を作り直す deploy まで確かめない。
+ * token は参照の形 (Ref や Fn::GetAtt に参照先のスタックを付けたもの) で比べるので、ほかのスタックの別の subnet に替えれば確かめ直す。
+ * 参照の形が同じまま値だけ変わるもの (CfnParameter の値や、export の中身) を替えたときは、AMI を作り直す deploy まで確かめない。
+ * construct の時点で解決できない token (値が決まるまで例外を投げる Lazy など) は、比べずに null として扱う
  * 古いものはその deploy の後片付けで消える (Delete では何もしない)
  */
 class ImageBuildSubnetCheck extends Construct {
@@ -342,7 +343,7 @@ class ImageBuildSubnetCheck extends Construct {
   /** image (CfnImage) を作る前に subnet を確かめる。source は AMI の作り方 (変わると CfnImage が置き換わるもの) */
   before(image: imagebuilder.CfnImage, id: string, source: unknown): void {
     const key = createHash('sha256')
-      .update(JSON.stringify(Stack.of(this).resolve({ subnetId: this.subnetId, source })))
+      .update(JSON.stringify({ subnetId: this.referenceKey(this.subnetId), source: this.referenceKey(source) }))
       .digest('hex')
       .slice(0, 8)
       .toUpperCase();
@@ -352,6 +353,15 @@ class ImageBuildSubnetCheck extends Construct {
       properties: { SubnetId: this.subnetId },
     });
     image.node.addDependency(check);
+  }
+
+  /** 論理 ID のキーにする形。ほかのスタックの参照は参照先のスタックの path を付ける (同じ論理 ID の別のスタックの subnet と見分ける) */
+  private referenceKey(value: unknown): unknown {
+    try {
+      return Tokenization.resolve(value, { scope: this, resolver: new ReferenceOwnerResolver() });
+    } catch {
+      return JSON.parse(JSON.stringify(value, (_key, v: unknown) => (typeof v === 'string' && Token.isUnresolved(v) ? null : v)));
+    }
   }
 }
 

@@ -241,6 +241,35 @@ describe('RunnerNetwork', () => {
         expect(ids(0)).toEqual(ids(0));
         expect(ids(1)).not.toEqual(ids(0));
       });
+
+      test('別のスタックの、同じ論理 ID の subnet に替えても変わる', () => {
+        const ids = (network: string) => {
+          const app = new App();
+          const shared = new ec2.Vpc(new Stack(app, network), 'Vpc', { natGateways: 0, subnetConfiguration: [{ name: 'Public', subnetType: ec2.SubnetType.PUBLIC }] });
+          return Object.keys(Template.fromStack(new RunnerStack(app, 'Test', { config, vpc: shared })).findResources('Custom::ImageBuildSubnetCheck'));
+        };
+        expect(ids('NetA')).toEqual(ids('NetA'));
+        expect(ids('NetB')).not.toEqual(ids('NetA'));
+      });
+
+      test('construct の時点で解決できない subnet の ID でも synth できる', () => {
+        let ready = false;
+        const subnetId = Lazy.string({
+          produce: () => {
+            if (!ready) throw new Error('not set yet');
+            return PUBLIC_SUBNETS[0];
+          },
+        });
+        const app = new App();
+        const stack = new RunnerStack(app, 'Test', {
+          config,
+          vpc: (scope) => ec2.Vpc.fromVpcAttributes(scope, 'Vpc', { vpcId: VPC_ID, availabilityZones: ['us-west-2a'], publicSubnetIds: [subnetId] }),
+        });
+        ready = true;
+        expect(Object.values(Template.fromStack(stack).findResources('Custom::ImageBuildSubnetCheck'))).toEqual([
+          expect.objectContaining({ Properties: expect.objectContaining({ SubnetId: PUBLIC_SUBNETS[0] }) }),
+        ]);
+      });
     });
   });
 
