@@ -140,7 +140,7 @@ Everything except `github` is optional. Invalid values fail at synth time with a
 | `projectName` | the stack name | Used in the `runs-on` labels, the resource names (secrets, SNS topic, Image Builder) and the cost allocation tags. Letters, digits and hyphens, starting with a letter, not ending with a hyphen, at most 32 characters. If it is omitted, the stack name must meet these rules. Use a different value for each stack in the same account and region |
 | `architecture` | `arm64` | `arm64` or `x86_64`. The default `arm64` (Graviton) has a lower hourly price than x86_64 for the same number of vCPUs, but Docker images built in the jobs are arm64 too, and x86_64-only tools and actions do not work. Set `x86_64` if your jobs need them. If you set `ec2InstanceFamilies`, `ami` or `parentImage`, also set `architecture` to match (synth fails if it is omitted) |
 | `sizes` | `['large']` | Sizes that can be chosen with the label: `large`, `xlarge`, `2xlarge`. Must include `large` (labels without a size are large) |
-| `availabilityZones` | the first two AZs of the region | Exactly two AZs of `env.region` to place the runners in, e.g. `['us-west-2a', 'us-west-2d']`. Requires `env.region`. Cannot be set together with the `vpc` prop |
+| `availabilityZones` | the first two AZs of the region | Exactly two AZs of `env.region` to place the runners in, e.g. `['us-west-2a', 'us-west-2d']`. Requires `env.region` |
 | `ec2Images` | `['ubuntu']` | The AMIs of the ec2 runners. See [EC2 AMIs](#ec2-amis) |
 | `ec2InstanceFamilies` | depends on `architecture` (below) | Instance families for the ec2 runners in order of preference, without the size (`c7g`, not `c7g.large`). See [Instance types and Spot](#instance-types-and-spot) |
 | `spot` | `true` | `true`: try Spot first and fall back to On-Demand, and re-run jobs failed by Spot interruptions. `false`: always On-Demand (and no re-run resources). Before switching from `true` to `false`, wait until no Spot runner is running and no re-run is waiting: the deploy removes the re-run resources, so their jobs are not re-run |
@@ -191,17 +191,6 @@ config: {
 - To remove a repository, wait until all its runs have finished, remove it from `repos` and deploy again, then remove it in the App installation settings. After that, the reaper does not stop its instances (they stop by themselves after their job, and the reaper stops ones that could not, 7 hours after they started). Launches that started before the deploy wait until the connection deadline (7 minutes) so that the runner can take its job, then end without launching again. Spot re-run waits end without calling GitHub.
 - The runner instances and their root volumes get a tag with the repository of the job (`GitHubRepository=<owner>/<repo>`). To see the cost per repository, see [Cost allocation tags](#cost-allocation-tags).
 - When changing `repo` to `repos`, make the repository in `repo` the first one in `repos`. Executions of the previous version (running during the deploy) use the first repository, so if you change it, a runner starting at that moment can be left behind and its job can stay queued (re-run that job).
-
-### Stack props: vpc and vpcSubnets
-
-`RunnerStack` takes two more props next to `config`:
-
-| Prop | Default | Description |
-|---|---|---|
-| `vpc` | a new VPC | An existing VPC (`IVpc`), or a function `(scope) => IVpc` that imports it inside the stack. Without it, the stack creates a VPC with public subnets only in two AZs and no NAT gateway |
-| `vpcSubnets` | private subnets of `vpc` if there are any, otherwise public subnets, one per AZ | The subnets to place the runners (and the AMI build instance) in. Only with `vpc` |
-
-See [Using an existing VPC](#using-an-existing-vpc).
 
 ### Changing the stack name or projectName
 
@@ -385,7 +374,7 @@ The ec2 runner launches the job's size (e.g. `.large`) of the families in `ec2In
 
 ### Checking instance types in your region
 
-The newest generations are not available in every region and AZ. Before deploying to a region, check that the candidates exist in the two AZs the runners use (`availabilityZones`, the AZs of `vpcSubnets`, or the first two AZs of the region). For the default arm64 families and `large`:
+The newest generations are not available in every region and AZ. Before deploying to a region, check that the candidates exist in the two AZs the runners use (`availabilityZones`, or the first two AZs of the region). For the default arm64 families and `large`:
 
 ```bash
 aws ec2 describe-instance-type-offerings --region <region> --profile <profile> --location-type availability-zone \
@@ -409,39 +398,12 @@ aws ec2 describe-spot-price-history --region <region> --profile <profile> --inst
 
 Changing `availabilityZones` replaces the subnet in that position. If network interfaces (instances) remain in the old subnet, it cannot be deleted: the deploy succeeds, but the old subnet stays in the VPC outside the stack (and blocks deleting the VPC later). Stop the workflows and make sure no runner is running before you change the AZs.
 
-## Using an existing VPC
+## Network
 
-```ts
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
-
-new RunnerStack(app, 'MyRunner', {
-  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: 'us-west-2' },
-  config: { github: { owner: 'my-org', repo: 'my-repo' } },
-  vpc: (scope) =>
-    ec2.Vpc.fromVpcAttributes(scope, 'Vpc', {
-      vpcId: 'vpc-0123456789abcdef0',
-      availabilityZones: ['us-west-2a', 'us-west-2b'],
-      privateSubnetIds: ['subnet-0123456789abcdef0', 'subnet-0123456789abcdef1'],
-      privateSubnetRouteTableIds: ['rtb-0123456789abcdef0', 'rtb-0123456789abcdef1'],
-    }),
-});
-```
-
-- Pass a VPC from another stack, or a function that imports it inside this stack. `Vpc.fromVpcAttributes` needs no AWS credentials at synth time. `Vpc.fromLookup` needs `env` (account and region) on the stack and credentials at synth time.
-- The runners must reach GitHub, the AWS APIs and the package sources. Use private subnets with a NAT, or public subnets. In subnets with no way out, the runners cannot connect to GitHub (not checked at synth time).
-- In public subnets, the runners get a public IP. The AMI build instance gets one only if the subnet auto-assigns public IPv4 addresses, so turn that on (or use private subnets with a NAT). The stack warns about this with `spot-runner:imageBuildPublicIp`, and the deployment checks the setting before building each AMI: if it is off, the deployment fails within minutes with an error that says so. The check runs again when you move to another subnet or when an AMI is rebuilt. It does not run again when only the value behind the same reference changes (a `CfnParameter`, or the subnet behind an export), so the weekly rebuild can still fail in that case.
-- Isolated subnets are used only when you select them explicitly, with the warning `spot-runner:isolatedSubnets` (they need a route out, such as a NAT instance).
-- To silence a warning you have checked, acknowledge it after creating the stack:
-  ```ts
-  import { Annotations } from 'aws-cdk-lib';
-
-  const stack = new RunnerStack(app, 'MyRunner', { /* ... */ });
-  Annotations.of(stack).acknowledgeWarning('spot-runner:imageBuildPublicIp', 'The public subnets auto-assign public IPs');
-  ```
-- Select at most one subnet per AZ (EC2 Fleet cannot launch across subnets in the same AZ). Do not mix public and private subnets.
-- When you pass two or more subnets that the VPC does not have in `vpcSubnets.subnets`, import them with `Subnet.fromSubnetAttributes` and `availabilityZone`, so that subnets in the same AZ can be detected.
-- The security group of the runners denies all inbound traffic and allows all outbound traffic, so job code can reach resources in the VPC that accept traffic from the runners. Block what they should not reach on the VPC side (security groups of those resources, NACLs).
-- `availabilityZones` cannot be set together with `vpc`. Choose the AZs with `vpcSubnets`.
+- The stack creates its own VPC with public subnets only, in two AZs, and no NAT gateway. Choose the AZs with `availabilityZones`.
+- The runners and the AMI build instance reach GitHub, the AWS APIs and the package sources with their public IPs.
+- The security group of the runners denies all inbound traffic and allows all outbound traffic.
+- The runners cannot be placed in an existing VPC.
 
 ## Keeping runner versions up to date
 

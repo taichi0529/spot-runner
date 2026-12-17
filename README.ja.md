@@ -140,7 +140,7 @@ jobs:
 | `projectName` | スタックの名前 | `runs-on` のラベル、リソースの名前 (secret、SNS のトピック、Image Builder)、コスト配分タグに使う。英数字とハイフンで、先頭は英字、末尾はハイフン不可、32 文字以内。省略したときは、スタックの名前がこの規則に合う必要がある。同じアカウント・リージョンのスタックごとに違う値にする |
 | `architecture` | `arm64` | `arm64` か `x86_64`。既定の `arm64` (Graviton) は、同じ vCPU の数なら x86_64 より時間単価が安い。ただし、ジョブでビルドした Docker イメージも arm64 になり、x86_64 専用のツールや action は動かない。それが要るジョブがあれば `x86_64` を書く。`ec2InstanceFamilies`、`ami`、`parentImage` を書くときは、それに合わせて `architecture` も書く (省略すると synth がエラーになる) |
 | `sizes` | `['large']` | ラベルで選べるサイズ。`large`、`xlarge`、`2xlarge`。`large` は必ず入れる (サイズを付けないラベルが large) |
-| `availabilityZones` | リージョンの先頭の 2 つの AZ | runner を置く、`env.region` の AZ をちょうど 2 つ。例 `['us-west-2a', 'us-west-2d']`。`env.region` が要る。props の `vpc` と一緒には書けない |
+| `availabilityZones` | リージョンの先頭の 2 つの AZ | runner を置く、`env.region` の AZ をちょうど 2 つ。例 `['us-west-2a', 'us-west-2d']`。`env.region` が要る |
 | `ec2Images` | `['ubuntu']` | ec2 の runner の AMI。[EC2 の AMI](#ec2-の-ami) を見る |
 | `ec2InstanceFamilies` | `architecture` による (下) | ec2 の runner のインスタンスタイプのファミリーを、優先する順に、サイズを付けずに並べる (`c7g.large` ではなく `c7g`)。[インスタンスタイプと Spot](#インスタンスタイプと-spot) を見る |
 | `spot` | `true` | `true`: 先に Spot で起動し、だめならオンデマンドで起動する。Spot の中断で失敗したジョブは再実行する。`false`: いつもオンデマンド (再実行の仕組みも作らない)。`true` から `false` にする前に、Spot の runner が動いていないことと、再実行の待ち合わせが無いことを確かめる。deploy で再実行の仕組みが消え、そのジョブは再実行されない |
@@ -191,17 +191,6 @@ config: {
 - repository を外すときは、その repository の run が全部終わってから、`repos` から外して deploy し直し、App のインストールの設定でその repository を外す。外したあとは、その repository の instance を reaper が止めない (ジョブを終えれば自分で止まり、止まれなかったものも起動から 7 時間を過ぎれば reaper が止める)。deploy の前に始まっていた起動は、runner がジョブを取れるよう接続の期限 (7 分) まで待ってから、起動し直さずに終わる。Spot の中断の再実行の待ち合わせは、GitHub を呼ばずに終わる。
 - runner の instance と root volume には、ジョブの repository のタグ (`GitHubRepository=<owner>/<repo>`) が付く。費用を repository ごとに見るには [コスト配分タグ](#コスト配分タグ) を見る。
 - `repo` から `repos` に替えるときは、`repo` に書いていた repository を `repos` の 1 つ目にする。前の版の実行 (deploy の途中に動いているもの) は 1 つ目の repository に向くので、1 つ目を替えると、そのとき起動中の runner が取り残され、ジョブが queue に残ることがある (そのジョブを run し直す)。
-
-### スタックの props: vpc と vpcSubnets
-
-`RunnerStack` は `config` のほかに 2 つの props を受け取る。
-
-| props | 既定 | 説明 |
-|---|---|---|
-| `vpc` | 新しい VPC | 既存の VPC (`IVpc`)、またはスタックの中で import する関数 `(scope) => IVpc`。書かないと、2 つの AZ に public subnet だけを持つ VPC を作る (NAT Gateway は作らない) |
-| `vpcSubnets` | `vpc` に private subnet があればそれ、無ければ public subnet を AZ ごとに 1 つ | runner (と AMI を作る instance) を置く subnet。`vpc` を書いたときだけ |
-
-[既存の VPC を使う](#既存の-vpc-を使う) を見る。
 
 ### スタックの名前や projectName を変える
 
@@ -385,7 +374,7 @@ ec2 の runner は、`ec2InstanceFamilies` のファミリーにジョブのサ�
 
 ### リージョンにインスタンスタイプがあるか確かめる
 
-新しい世代は、リージョンや AZ によって無いことがある。別のリージョンに deploy する前に、runner が使う 2 つの AZ (`availabilityZones`、`vpcSubnets` の AZ、またはリージョンの先頭の 2 つ) に候補があるかを確かめる。既定の arm64 のファミリーと `large` の例。
+新しい世代は、リージョンや AZ によって無いことがある。別のリージョンに deploy する前に、runner が使う 2 つの AZ (`availabilityZones`、またはリージョンの先頭の 2 つ) に候補があるかを確かめる。既定の arm64 のファミリーと `large` の例。
 
 ```bash
 aws ec2 describe-instance-type-offerings --region <region> --profile <profile> --location-type availability-zone \
@@ -409,39 +398,12 @@ aws ec2 describe-spot-price-history --region <region> --profile <profile> --inst
 
 `availabilityZones` を変えると、その位置の subnet を作り直す。古い subnet にネットワークインターフェイス (instance) が残っていると消せない。そのとき deploy は成功するが、古い subnet はスタックから外れて VPC に残る (あとで VPC を消せなくなる)。AZ を変える前に workflow を止め、runner が動いていないことを確かめる。
 
-## 既存の VPC を使う
+## ネットワーク
 
-```ts
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
-
-new RunnerStack(app, 'MyRunner', {
-  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: 'us-west-2' },
-  config: { github: { owner: 'my-org', repo: 'my-repo' } },
-  vpc: (scope) =>
-    ec2.Vpc.fromVpcAttributes(scope, 'Vpc', {
-      vpcId: 'vpc-0123456789abcdef0',
-      availabilityZones: ['us-west-2a', 'us-west-2b'],
-      privateSubnetIds: ['subnet-0123456789abcdef0', 'subnet-0123456789abcdef1'],
-      privateSubnetRouteTableIds: ['rtb-0123456789abcdef0', 'rtb-0123456789abcdef1'],
-    }),
-});
-```
-
-- ほかのスタックの VPC をそのまま渡すか、このスタックの中で import する関数で渡す。`Vpc.fromVpcAttributes` は synth に AWS の認証情報が要らない。`Vpc.fromLookup` はスタックの `env` (account と region) と、synth のときの認証情報が要る。
-- runner は GitHub、AWS の API、パッケージの取得先に出られる必要がある。NAT のある private subnet か、public subnet を使う。外に出られない subnet では、runner が GitHub に接続できない (synth では確かめられない)。
-- public subnet では runner に public IP を付ける。AMI を作る instance は、subnet が public IPv4 アドレスを自動で割り当てる設定のときだけ public IP が付くので、その設定を on にする (または NAT のある private subnet を使う)。スタックはこれを `spot-runner:imageBuildPublicIp` で警告し、deploy では AMI を作る前にその設定を確かめる。off なら、deploy は数分で理由を書いたエラーになる。確かめ直すのは、別の subnet に替えたときと AMI を作り直すとき。同じ参照のまま中身だけが変わったとき (`CfnParameter` の値や、export が指す subnet) は確かめ直さないので、週 1 回の作り直しが失敗することがある。
-- isolated subnet は、明示して選んだときだけ使い、`spot-runner:isolatedSubnets` の警告を出す (NAT instance などの外への経路が要る)。
-- 確かめた警告を消すには、スタックを作ったあとに acknowledge する。
-  ```ts
-  import { Annotations } from 'aws-cdk-lib';
-
-  const stack = new RunnerStack(app, 'MyRunner', { /* ... */ });
-  Annotations.of(stack).acknowledgeWarning('spot-runner:imageBuildPublicIp', 'The public subnets auto-assign public IPs');
-  ```
-- 同じ AZ の subnet は 1 つだけ選ぶ (EC2 Fleet は同じ AZ の別の subnet をまたいで起動できない)。public と private を混ぜない。
-- VPC が持っていない subnet を `vpcSubnets.subnets` に 2 つ以上渡すときは、`Subnet.fromSubnetAttributes` で `availabilityZone` も書いて import する (同じ AZ かを確かめるため)。
-- runner の security group は、外からの通信を全部断り、外への通信を全部通す。ジョブのコードは、VPC の中の、runner からの通信を受け付けるリソースに届く。届かせたくないものは VPC の側 (相手の security group や NACL) で断る。
-- `availabilityZones` は `vpc` と一緒に書けない。AZ は `vpcSubnets` で選ぶ。
+- スタックは、2 つの AZ に public subnet だけを持つ専用の VPC を作る。NAT Gateway は作らない。AZ は `availabilityZones` で選べる。
+- runner と AMI を作る instance は、public IP で GitHub、AWS の API、パッケージの取得先に出ていく。
+- runner の security group は、外からの通信を全部断り、外への通信を全部通す。
+- 既存の VPC には置けない。
 
 ## runner の版の追従
 

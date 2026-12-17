@@ -23,7 +23,7 @@ export const PACKAGE_ROOT = findPackageRoot(__dirname);
  * ビルドのときに esbuild でまとめる Lambda (lambda/<名前>.ts)。まとめたものは dist/lambda-bundles/<名前>/index.js に置き、
  * construct はそれを asset として使う (使う人の synth に esbuild も Docker も要らない)
  */
-export const LAMBDA_BUNDLES = ['image-cleanup', 'reaper', 'runner', 'spot-rerun', 'subnet-check', 'webhook'] as const;
+export const LAMBDA_BUNDLES = ['image-cleanup', 'reaper', 'runner', 'spot-rerun', 'webhook'] as const;
 
 export type LambdaBundle = (typeof LAMBDA_BUNDLES)[number];
 

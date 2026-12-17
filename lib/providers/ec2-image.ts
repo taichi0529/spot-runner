@@ -1,19 +1,17 @@
-import { Annotations, Aws, CustomResource, Duration, RemovalPolicy, Token, Tokenization } from 'aws-cdk-lib';
+import { Aws, Duration, RemovalPolicy, Token } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
-import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as imagebuilder from 'aws-cdk-lib/aws-imagebuilder';
 import * as logs from 'aws-cdk-lib/aws-logs';
-import * as cr from 'aws-cdk-lib/custom-resources';
 import { Construct } from 'constructs';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { imageId, type Architecture, type Ec2ImageConfig, type Ec2Os } from '../config';
 import { createNodeFunction } from '../lambda-function';
-import { ReferenceOwnerResolver, type RunnerNetwork } from './network';
+import type { RunnerNetwork } from './network';
 import { AWS_CLI_SHA256, AWS_CLI_VERSION, COMPOSER_SHA256, COMPOSER_VERSION, PHP_BUILDER_COMMIT, PHP_BUILDER_SHA256, RUNNER_DIR, RUNNER_TARBALL_SHA256, RUNNER_VERSION } from './runner-versions';
 
 export interface Ec2RunnerImagesProps {
@@ -98,26 +96,14 @@ export class Ec2RunnerImages extends Construct {
       name: `${projectName}-runner`,
       instanceProfileName: instanceProfile.instanceProfileName,
       instanceTypes: [...props.instanceTypes],
-      // runner と同じ subnet から出ていく (外からの通信は security group で断る)
+      // runner と同じ subnet から出ていく (外からの通信は security group で断る)。
+      // Image Builder の instance には public IP を付けるかを指定できず、subnet の設定に従う (RunnerNetwork の public subnet は public IP を付ける)
       subnetId: buildSubnet.subnetId,
       securityGroupIds: [props.network.securityGroup.securityGroupId],
       terminateInstanceOnFailure: true,
       instanceMetadataOptions: { httpTokens: 'required' },
       resourceTags: tags,
     });
-    // Image Builder の instance には public IP を付けるかを指定できず、subnet の設定 (MapPublicIpOnLaunch) に従う。
-    // 既存の VPC の public subnet でその設定が off だと、AMI を作る instance が外に出られず、AMI ができずに deploy が失敗する (synth では確かめられない)。
-    // 同じ app で作った subnet でも override や Aspect で後から変えられるので、設定は見ずに警告する (分かっている人は acknowledge で消す)。
-    // deploy のときは AMI を作る前にカスタムリソースで設定を確かめ、off なら英語のエラーで止める (下の ImageBuildSubnetCheck)
-    const subnetCheck = props.network.associatePublicIpAddress === true ? new ImageBuildSubnetCheck(this, buildSubnet.subnetId) : undefined;
-    if (subnetCheck) {
-      Annotations.of(this).addWarningV2(
-        'spot-runner:imageBuildPublicIp',
-        'The EC2 image build instance is placed in a public subnet of the given vpc and gets a public IP only if the subnet auto-assigns one ' +
-          '(MapPublicIpOnLaunch). Without it, the image build cannot reach the internet, so the deployment checks the subnet and fails before building the AMI. ' +
-          'Place the runners in private subnets with a NAT (vpcSubnets), or enable auto-assign public IPv4 addresses on the subnet',
-      );
-    }
 
     const settings = {
       RUNNER_VERSION,
@@ -228,7 +214,6 @@ export class Ec2RunnerImages extends Construct {
       );
       // recipe が変わると (中身が変わった deploy で) 作り直す。CloudFormation は AMI ができるまで待つ
       const cfnImage = new imagebuilder.CfnImage(this, `${imageId(image)}Image`, build);
-      subnetCheck?.before(cfnImage, imageId(image), { version, build });
       const pipeline = new imagebuilder.CfnImagePipeline(this, `${imageId(image)}Pipeline`, {
         name,
         ...build,
@@ -308,61 +293,6 @@ export class Ec2RunnerImages extends Construct {
       comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
-  }
-}
-
-/**
- * AMI を作る instance の subnet が public IP を付けるか (MapPublicIpOnLaunch) を、deploy で AMI を作る前に確かめる (lambda/subnet-check.ts)。
- * Lambda が確かめるのは Create のときだけ (Update で失敗にすると、ロールバックで前の値の Update が来たときにも失敗しうる) なので、
- * AMI ごとに、subnet と AMI の作り方 (版と CfnImage の props) から論理 ID を決め、どちらかが変わった deploy で作り直して確かめ直す。
- * AMI の作り方が変わると CfnImage が置き換わって AMI を作り直す。subnet が変わったときは deploy では AMI を作らないが、
- * 週 1 回の pipeline がその subnet で作るので、deploy のうちに確かめる。外した AMI の確認は消えるだけで、残る AMI の確認は作り直さない。
- * token は参照の形 (Ref や Fn::GetAtt に参照先のスタックを付けたもの) で比べるので、ほかのスタックの別の subnet に替えれば確かめ直す。
- * 参照の形が同じまま値だけ変わるもの (CfnParameter の値や、export の中身、construct の path を変えずに stackName だけ替えたスタックの subnet) を
- * 替えたときは、AMI を作り直す deploy まで確かめない。
- * construct の時点で解決できない token (値が決まるまで例外を投げる Lazy など) は、比べずに null として扱う
- * 古いものはその deploy の後片付けで消える (Delete では何もしない)
- */
-class ImageBuildSubnetCheck extends Construct {
-  private readonly serviceToken: string;
-
-  constructor(
-    scope: Construct,
-    private readonly subnetId: string,
-  ) {
-    super(scope, 'SubnetCheck');
-    const onEvent = createNodeFunction(this, 'Function', { entry: 'subnet-check', timeout: Duration.minutes(1) });
-    onEvent.addToRolePolicy(new iam.PolicyStatement({ actions: ['ec2:DescribeSubnets'], resources: ['*'] }));
-    const provider = new cr.Provider(this, 'Provider', {
-      onEventHandler: onEvent,
-      // 既定では provider の Lambda のログが無期限で残る
-      logGroup: new logs.LogGroup(this, 'ProviderLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.DESTROY }),
-    });
-    this.serviceToken = provider.serviceToken;
-  }
-
-  /** image (CfnImage) を作る前に subnet を確かめる。source は AMI の作り方 (変わると CfnImage が置き換わるもの) */
-  before(image: imagebuilder.CfnImage, id: string, source: unknown): void {
-    const key = createHash('sha256')
-      .update(JSON.stringify({ subnetId: this.referenceKey(this.subnetId), source: this.referenceKey(source) }))
-      .digest('hex')
-      .slice(0, 8)
-      .toUpperCase();
-    const check = new CustomResource(this, `${id}${key}`, {
-      serviceToken: this.serviceToken,
-      resourceType: 'Custom::ImageBuildSubnetCheck',
-      properties: { SubnetId: this.subnetId },
-    });
-    image.node.addDependency(check);
-  }
-
-  /** 論理 ID のキーにする形。ほかのスタックの参照は参照先のスタックの path を付ける (同じ論理 ID の別のスタックの subnet と見分ける) */
-  private referenceKey(value: unknown): unknown {
-    try {
-      return Tokenization.resolve(value, { scope: this, resolver: new ReferenceOwnerResolver() });
-    } catch {
-      return JSON.parse(JSON.stringify(value, (_key, v: unknown) => (typeof v === 'string' && Token.isUnresolved(v) ? null : v)));
-    }
   }
 }
 

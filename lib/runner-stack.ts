@@ -1,7 +1,6 @@
 import { Aws, CfnOutput, Stack, Token, type StackProps } from 'aws-cdk-lib';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
 import * as actions from 'aws-cdk-lib/aws-cloudwatch-actions';
-import type * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as sns from 'aws-cdk-lib/aws-sns';
 import type { Construct } from 'constructs';
@@ -19,37 +18,13 @@ import {
 } from './config';
 import { Orchestrator } from './orchestrator';
 import { Ec2Runner } from './providers/ec2-runner';
-import { RunnerNetwork, type RunnerVpc } from './providers/network';
+import { RunnerNetwork } from './providers/network';
 import { Reaper } from './reaper';
 import { SpotRerun } from './spot-rerun';
 import { costTagsFor, runnerProviderTag, tagProject, tagRunnerProvider } from './tags';
 
 export interface RunnerStackProps extends StackProps {
   readonly config: RunnerConfig;
-  /**
-   * runner を置く既存の VPC。config は素の値だけなので、construct の値はここで渡す。
-   * 省略すると public subnet だけの VPC を作る (config の availabilityZones の AZ に)。渡すときは config の availabilityZones を書かない。
-   * ほかのスタックの VPC をそのまま渡すか、関数で渡してこのスタックの中で import する
-   * (`(scope) => ec2.Vpc.fromVpcAttributes(scope, 'Vpc', {...})` は synth に AWS の認証情報が要らない。
-   * `(scope) => ec2.Vpc.fromLookup(scope, 'Vpc', {...})` はスタックの env (account と region) と、synth のときの認証情報が要る)。
-   * runner の security group は外への通信を全部通すので、ジョブのコードは VPC の中の、runner からの通信を受け付けるリソースにも届く。
-   * 届かせたくないものは、渡す VPC の側 (相手の security group や NACL) で断る
-   */
-  readonly vpc?: RunnerVpc;
-  /**
-   * vpc の中で runner (と ec2 の AMI を作る instance) を置く subnet。vpc を渡したときだけ書ける。
-   * 省略すると vpc の private subnet (NAT などで外に出られるもの) があればそれ、無ければ public subnet を、AZ ごとに 1 つ選ぶ。
-   * 種類 (subnetType / subnetGroupName / subnets) を書かないときも、同じ既定の種類から選ぶ。isolated subnet は明示したときだけ選び、警告を出す。
-   * 同じ AZ の subnet は 2 つ以上選べない (EC2 Fleet が同じ AZ の別の subnet をまたいで起動できないため)。
-   * vpc が持っていない subnet を subnets に 2 つ以上書くときは、`Subnet.fromSubnetAttributes` で availabilityZone も書く (AZ が重ならないことを確かめるため)。
-   * subnetFilters だけでは種類の指定にならない (上の既定の種類の中から絞る)。
-   * public subnet に置くと runner に public IP を付け、private subnet では付けない。public と private を混ぜては選べない。
-   * vpc が public subnet として持っていない subnet (isolated、`Subnet.fromSubnetId` で渡したものなど) は private として扱う。
-   * ec2 の AMI を作る instance には public IP を付けるかを指定できない (subnet の設定に従う) ので、public subnet は起動時に public IP を自動で付ける設定にしておく。
-   * deploy では AMI を作る前にこの設定を確かめ、off なら失敗する。
-   * runner は GitHub と AWS の API、パッケージの取得先に出ていく必要がある。出られない subnet では runner が GitHub に接続できない (synth では確かめられない)
-   */
-  readonly vpcSubnets?: ec2.SubnetSelection;
 }
 
 export class RunnerStack extends Stack {
@@ -60,8 +35,8 @@ export class RunnerStack extends Stack {
     // projectName の既定 (スタックの名前) と AZ の検証 (env.region) にスタックの値が要るので、super の後に検証する
     const region = Token.isUnresolved(this.region) ? undefined : this.region;
     try {
-      this.config = validateConfig(props.config, { stackName: this.stackName, region, vpc: Boolean(props.vpc) });
-      this.build(this.config, props);
+      this.config = validateConfig(props.config, { stackName: this.stackName, region });
+      this.build(this.config);
     } catch (error) {
       // 不正な config (construct を作る途中で分かるもの、AMI の component の長さなども) のときに App ツリーへ stack を残さない。
       // id の '/' は登録時に置き換わるので、登録された id で外す
@@ -70,7 +45,7 @@ export class RunnerStack extends Stack {
     }
   }
 
-  private build(config: RunnerConfig, { vpc, vpcSubnets }: RunnerStackProps): void {
+  private build(config: RunnerConfig): void {
     const projectName = resolveProjectName(config, this.stackName);
     const costTags = costTagsFor(projectName);
     // スタックタグは CloudFormation が Tags.of の届かないリソース (CustomResourceProvider 等) にも伝播させる。
@@ -87,7 +62,7 @@ export class RunnerStack extends Stack {
     const github = resolveGitHubTargets(config.github);
 
     const shared = runnerProviderTag(costTags, 'shared');
-    const network = new RunnerNetwork(this, 'Network', { runnerProviderTag: shared, availabilityZones: config.availabilityZones, vpc, vpcSubnets });
+    const network = new RunnerNetwork(this, 'Network', { runnerProviderTag: shared, availabilityZones: config.availabilityZones });
     const ec2Tag = runnerProviderTag(costTags, 'ec2');
     const ec2Runner = new Ec2Runner(this, 'Ec2Runner', {
       network,

@@ -162,8 +162,6 @@ export class Ec2Runner extends Construct {
         userData: ami === undefined ? userData : checkedUserData(ROOT_DEVICES[os]),
         role,
         securityGroup: props.network.securityGroup,
-        // 既存の VPC の subnet では、subnet の設定に任せず public IP を付けるかを書く (作った VPC では書かない)
-        associatePublicIpAddress: props.network.associatePublicIpAddress,
         requireImdsv2: true,
         // ジョブの docker コンテナからは IMDS に届かないようにする
         httpPutResponseHopLimit: 1,
